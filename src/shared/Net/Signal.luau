@@ -47,7 +47,8 @@ local function call(func, ...)
     func(...);
 end
 
-local function reuseable()
+local function reuseable(...)
+    call(...)
     while true do
         call(coroutine.yield());
     end
