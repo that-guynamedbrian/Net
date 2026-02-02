@@ -6,15 +6,11 @@ type _Receiver = Receiver & {
     _next: _Receiver;
     _prev: _Receiver | _Signal;
     _func: (...any)->();
-    _catch: (errorMessage:string, ...any)->();
-    _call: (self:_Receiver, ...any)->();
 };
 -- -- public
 export type Receiver = {
     Type: "Receiver";
     Disconnect: (self:_Receiver|any)->();
-
-    Catch: (self:Receiver|any, errorhandler:(errorMessage:string, ...any)->())->(Receiver);
 };
 
 -- -- Signal type
@@ -35,57 +31,55 @@ export type Signal = {
 };
 
 local Signal = {}::_Signal&{[any]:any};
-local Receiver = {}::_Receiver&{[any]:any};
 Signal.__index = Signal;
-Receiver.__index = Receiver;
+Signal.Type = "Signal";
 
+local Receiver = {}::_Receiver&{[any]:any};
+Receiver.__index = Receiver;
+Receiver.Type = "Receiver";
+
+local suspendedCoroutines = {};
 
 -- Functions
--- -- Receiver
--- -- -- private
-function Receiver:_call(...)
-    local success, errorMessage = (pcall::any)(self._func, ...);
-    if not success then
-        if self._catch then
-            self._catch(errorMessage, ...);
-        else
-            error(errorMessage)
-        end
+-- -- Local Functions
+
+local function call(func, ...)
+    func(...);
+end
+
+local function reuseable()
+    while true do
+        call(coroutine.yield());
     end
 end
 
+-- -- Receiver
 -- -- -- public
-function Receiver:Catch(errorhandler)
-    assert(self._catch == nil, "error handler function already attached to receiver");
-    assert(typeof(errorhandler) == "function", "error handler must be a function");
-    (self::any)._catch = errorhandler;
-    return self;
-end;
-
 function Receiver:Disconnect()
-    local nextReceiver, prevReceiver = self._next, self._prev
+    local nextReceiver, prevReceiver = self._next, self._prev;
     if nextReceiver then 
         nextReceiver._prev = prevReceiver;
     end
     prevReceiver._next = nextReceiver;
     table.clear(self);
-end;
+end
 
 -- -- Signal
 -- -- -- public
 function Signal:Fire(...)
     local receiver = self._next;
     while receiver ~= nil do
-        receiver:_call(...);
+        local reuseableCoroutine = table.remove(suspendedCoroutines) or coroutine.create(reuseable);
+        coroutine.resume(reuseableCoroutine, receiver._func, ...);
+        table.insert(suspendedCoroutines, reuseableCoroutine);
         receiver = receiver._next;
     end
-end;
+end
 
 function Signal:Connect(callback)
     assert(typeof(callback) == "function", "callback must be a function");
-    local nextReceiver = self._next
+    local nextReceiver = self._next;
     local receiver = {
-        Type = "Receiver";
         _next = nextReceiver;
         _prev = self;
         _func = callback;
@@ -94,8 +88,8 @@ function Signal:Connect(callback)
         nextReceiver._prev = receiver;
     end
     (self::any)._next = receiver;
-    return setmetatable(receiver, Receiver)::any
-end;
+    return setmetatable(receiver, Receiver)::any;
+end
 
 function Signal:Once(callback)
     assert(typeof(callback) == "function", "callback must be a function");
@@ -118,7 +112,7 @@ end
 function Signal:Destroy()
     local receiver = self._next;
     while receiver ~= nil do
-        local temp = receiver._next
+        local temp = receiver._next;
         receiver:Disconnect();
         receiver = temp;
     end
@@ -126,13 +120,8 @@ function Signal:Destroy()
 end
 
 -- Return Constructor
-function Signal.new(self, ...):Signal
-    self = {
-        Type = "Signal";
-    }::any;
-    self._next = nil;
-    self._prev = nil;
-    return setmetatable(self, Signal)::any;
-end
-
-return Signal :: {new:()->Signal}
+return table.freeze({
+    new = function():Signal
+        return setmetatable({}, Signal)::any;
+    end;
+});
